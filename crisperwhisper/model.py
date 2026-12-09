@@ -26,6 +26,7 @@ from crisperwhisper.alignment import (
     validate_timing_method,
 )
 from crisperwhisper.audio import SAMPLE_RATE, get_duration, load_audio
+from crisperwhisper.longform.base import ProgressCallback
 from crisperwhisper.result import TranscriptionResult
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,15 @@ def _require_backend(backend: str) -> None:
             f"extra (provides {', '.join(_BACKEND_MODULES[backend])}). "
             f"Install it with:\n  pip install crisperwhisper[{backend}]"
         )
+
+
+def _report_done(
+    result: TranscriptionResult, progress_callback: ProgressCallback | None
+) -> TranscriptionResult:
+    """Report all of ``result``'s audio as transcribed, then return it."""
+    if progress_callback is not None:
+        progress_callback(result.duration, result.duration)
+    return result
 
 
 class CrisperWhisperModel:
@@ -538,6 +548,7 @@ class CrisperWhisperModel:
         suppress_tokens: list[int] | None = None,
         word_confidence: bool = False,
         timing_method: str = "attention",
+        progress_callback: ProgressCallback | None = None,
     ) -> TranscriptionResult:
         """Transcribe audio.
 
@@ -650,6 +661,13 @@ class CrisperWhisperModel:
             and ``phones``.  English only so far; other languages raise a
             ``UserWarning`` and keep the attention timings.
             ``result.timing_method`` records the method actually used.
+        progress_callback
+            Called as ``progress_callback(seconds, total)`` with how many
+            seconds of the audio are transcribed and its duration: for
+            longform audio (v2) after each chunk, and for every input once
+            the result is complete, with ``seconds == total``.  An exception
+            raised by the callback stops the transcription and propagates,
+            so it can also be used to cancel.
 
         Returns
         -------
@@ -680,7 +698,10 @@ class CrisperWhisperModel:
                 alignment_heads=alignment_heads,
                 suppress_tokens=suppress_tokens,
             )
-            return self._finish_timing(result, audio_array, timing_method)
+            return _report_done(
+                self._finish_timing(result, audio_array, timing_method),
+                progress_callback,
+            )
 
         if speculative_decoding and self._backend == "transformers":
             warnings.warn(
@@ -707,8 +728,12 @@ class CrisperWhisperModel:
             alignment_heads=alignment_heads,
             suppress_tokens=suppress_tokens,
             word_confidence=word_confidence,
+            progress_callback=progress_callback,
         )
-        return self._finish_timing(result, audio_array, timing_method)
+        return _report_done(
+            self._finish_timing(result, audio_array, timing_method),
+            progress_callback,
+        )
 
     def transcribe_dual(
         self,
@@ -1063,6 +1088,7 @@ class CrisperWhisperModel:
         alignment_heads: list[tuple[int, int]] | None = None,
         suppress_tokens: list[int] | None = None,
         word_confidence: bool = False,
+        progress_callback: ProgressCallback | None = None,
     ) -> TranscriptionResult:
         """Full v2 transcription pipeline (CT2 or transformers backend)."""
         lf_config = self._validated_longform_config(
@@ -1180,6 +1206,7 @@ class CrisperWhisperModel:
                     mode=mode, hotwords=hw,
                     alignment_heads=alignment_heads,
                     suppress_tokens=suppress_tokens,
+                    progress_callback=progress_callback,
                 )
             elif longform_strategy == "continuation":
                 if word_timestamps:
@@ -1190,6 +1217,7 @@ class CrisperWhisperModel:
                         alignment_heads=alignment_heads,
                         suppress_tokens=suppress_tokens,
                         word_confidence=word_confidence,
+                        progress_callback=progress_callback,
                     )
                 else:
                     # continuation_transcribe needs alignment_heads too: with
@@ -1202,12 +1230,14 @@ class CrisperWhisperModel:
                         hallucination_mitigation=hallucination_mitigation,
                         alignment_heads=alignment_heads,
                         suppress_tokens=suppress_tokens,
+                        progress_callback=progress_callback,
                     )
             else:
                 text, chunks = strategy_fn(
                     engine, prompt_builder, audio_array, lf_config,
                     mode=mode, hotwords=hw,
                     suppress_tokens=suppress_tokens,
+                    progress_callback=progress_callback,
                 )
 
         elapsed = time.perf_counter() - t0
