@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import numpy as np
 
 SAMPLE_RATE = 16_000
+
+# ``progress_callback(seconds of transcribed audio, total duration in seconds)``
+ProgressCallback = Callable[[float, float], None]
 
 
 @dataclass
@@ -108,3 +112,18 @@ def make_chunks(audio: np.ndarray, config: LongformConfig) -> list[np.ndarray]:
             break
         start += stride_samples
     return chunks
+
+
+def with_progress(
+    chunks: list[np.ndarray],
+    config: LongformConfig,
+    audio: np.ndarray,
+    progress_callback: ProgressCallback | None,
+) -> Iterator[np.ndarray]:
+    """Yield ``chunks``, reporting each one done when the next is asked for."""
+    total = len(audio) / SAMPLE_RATE
+    for i, chunk in enumerate(chunks):
+        if i and progress_callback is not None:
+            end = (i - 1) * config.stride + config.chunk_duration
+            progress_callback(min(end, total), total)
+        yield chunk
