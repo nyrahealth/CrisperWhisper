@@ -6,7 +6,7 @@
 controllable, multilingual, and timed to the word.**
 
 [Release post](https://www.nyra-labs.com/crisperwhisper) ·
-[Paper](https://arxiv.org/abs/2607.18934) ·
+[Paper](https://www.isca-archive.org/interspeech_2026/wagner26_interspeech.pdf) ·
 [Full documentation](DOCS.md) ·
 [Models](https://huggingface.co/nyralabs) ·
 [Benchmark](https://www.nyra-labs.com/research/nyra-verbatim-speech-benchmark)
@@ -267,6 +267,7 @@ dual-mode transcription, forced alignment,
 longform strategies, speculative-K tuning, hallucination-repair thresholds,
 quantization, model conversion, and the result object.
 
+
 ## License
 
 **The inference code in this repository is MIT-licensed** (see
@@ -280,3 +281,19 @@ free for research and other non-commercial use; any commercial use requires
 a commercial license. The Pro models are available under commercial license
 only. For commercial licensing of either,
 [contact Nyra](https://www.nyra-labs.com/crisperwhisper).
+
+## Citation
+
+If you use CrisperWhisper 2.0 in your work, please cite:
+
+```bibtex
+@inproceedings{wagner26_interspeech,
+  title     = {{Transcription Policy as a Latent Variable: Activating Controllable Verbatim ASR with Word-Level Timing}},
+  author    = {Laurin Wagner},
+  year      = {2026},
+  booktitle = {{Interspeech 2026 [Long Track]}},
+  pages     = {650--659},
+  doi       = {10.21437/Interspeech.2026-2792},
+  issn      = {2958-1796},
+}
+```
