@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from crisperwhisper.longform.skip_repair import SkipRepairConfig
+
 SAMPLE_RATE = 16_000
 
 
@@ -74,6 +76,9 @@ class LongformConfig:
     when its context covers what it re-hears.  At ~2.8 words/s a 4 s overlap is
     ~11 words, so the default is 12 (benchmarks: raising 8 -> 12 cut meanwhile
     boundary-region WER roughly in half with no change elsewhere).
+
+    ``skip_repair`` re-decodes verbatim speech the decode jumped over (repeated
+    takes); see :mod:`crisperwhisper.longform.skip_repair`.
     """
 
     chunk_duration: float = 30.0
@@ -84,6 +89,7 @@ class LongformConfig:
     timestamp_aware_drop: bool = True
     temperature_fallback: bool = True
     early_eot: EarlyEotConfig = field(default_factory=EarlyEotConfig)
+    skip_repair: SkipRepairConfig = field(default_factory=SkipRepairConfig)
 
 
 def make_chunks(audio: np.ndarray, config: LongformConfig) -> list[np.ndarray]:

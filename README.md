@@ -1,6 +1,6 @@
 # CrisperWhisper 2.0
 
-[![PyPI](https://img.shields.io/badge/pypi-v2.1.0-blue)](https://pypi.org/project/crisperwhisper/2.1.0/)
+[![PyPI](https://img.shields.io/badge/pypi-v2.2.0-blue)](https://pypi.org/project/crisperwhisper/2.2.0/)
 
 **The most accurate verbatim speech recognition you can run in production:
 controllable, multilingual, and timed to the word.**
@@ -103,13 +103,13 @@ conversational speech, are in the
 ```bash
 # NVIDIA GPU (Linux): fastest, includes speculative decoding.
 # An NVIDIA driver is all you need; CUDA libraries arrive via pip.
-pip install "crisperwhisper[ct2]>=2.1.0"
+pip install "crisperwhisper[ct2]>=2.2.0"
 
 # Pure PyTorch: runs anywhere torch does (macOS, Windows, CPU)
-pip install "crisperwhisper[transformers]>=2.1.0"
+pip install "crisperwhisper[transformers]>=2.2.0"
 
 # Add [align] for the most precise English word timings (forced aligner)
-pip install "crisperwhisper[ct2,align]>=2.1.0"
+pip install "crisperwhisper[ct2,align]>=2.2.0"
 ```
 
 ## Quickstart

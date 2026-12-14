@@ -811,6 +811,61 @@ toggled independently (`temperature_fallback`, `early_eot_recovery`).
 > `ThreadPoolExecutor(max_workers=1)` that both constructs the model and runs
 > every `transcribe` / `transcribe_dual` call (this also serializes the GPU).
 
+#### Skipped retakes (skip repair)
+
+Speakers often restart a sentence: *"bei gleicher Last im vierzehn-Zoll-Modell
+habe, bei gleicher Last im vierzehn-Zoll-Modell habe ich …"*. Talking-head
+recordings (A-roll, podcasts recorded in takes) are full of these. The greedy
+decode can treat the second take as already transcribed and jump past it:
+
+* **at a chunk boundary** — the continuation context ends in the repeated
+  phrase, the overlap audio holds it twice, and the model anchors on the
+  *later* copy, so the chunk starts after the retake;
+* **inside a chunk** — the retake is folded into the take that follows.
+
+Both leave the same mark on the word timeline: a long jump between two
+consecutive words with speech in between. With `skip_repair=True` (default,
+`continuation` strategy with `timestamp_aware_drop=True`, **verbatim mode
+only**) each chunk is checked for a jump of ≥ 1.5 s holding ≥ 1 s of
+speech-active audio (the same mel-energy gate as early-EOT). A hit is
+re-decoded from where the earlier word ended:
+
+* at a chunk boundary **without context**, the trained "absent context" case,
+  so the model transcribes from the window start instead of re-anchoring on the
+  repeated phrase;
+* inside a chunk with the last two words as context.
+
+The re-decode is kept only if its first word starts inside the gap; a gap that
+holds music, noise or background voices re-decodes to the same resume point
+and is left alone. An echo of the last confirmed word at the very start of the
+window is dropped. If a repair window decodes past the chunk end, every word
+the next window re-covers is dropped at the boundary, so nothing is
+transcribed twice.
+
+The **intended** transcript is never repaired: it leaves retakes out on
+purpose, so a speech gap there is correct output.
+
+```python
+# On by default; disable to get the raw decode:
+verbatim, intended = model.transcribe_dual("take.wav", skip_repair=False)
+```
+
+Measured on `CrisperWhisper2.0_large`, German (verbatim WER against
+ElevenLabs Scribe v2):
+
+| set | default 2.1.0 | `skip_repair=True` |
+|---|---|---|
+| talking-head clip with two retakes (2 min) | 11.6 % WER, 2 retakes lost | 8.6 % WER, both recovered |
+| 12 YouTube clips, 1 h, no edits | 10.06 % | 10.06 % (identical output) |
+| same clips + 202 injected retakes | 13 retakes lost, 11.41 % | 8 lost, 11.04 % |
+
+A chunk without a suspicious gap costs nothing; a repair is one extra
+window decode. Retakes of only a few words leave jumps under the 1.5 s
+threshold and are still missed; lowering it to 1.0 s caught one more of the
+202 retakes while starting to rewrite ordinary pauses on unedited speech.
+Thresholds live in `SkipRepairConfig`
+(`crisperwhisper/longform/skip_repair.py`, on `LongformConfig.skip_repair`).
+
 ### Speculative Decoding (ct2 backend only)
 
 > Deep dive: [Faster inference and mitigating hallucinations](https://www.nyra-labs.com/research/killing-hallucinations)
