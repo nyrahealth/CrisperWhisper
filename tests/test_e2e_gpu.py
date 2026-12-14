@@ -92,6 +92,47 @@ class TestLongformAudio:
         assert result.text, "empty transcription"
         assert result.chunks is not None
 
+    @pytest.mark.parametrize("word_timestamps", [False, True])
+    @pytest.mark.parametrize(
+        "strategy", ["continuation", "chunked_lcs", "token_lcs"],
+    )
+    def test_progress_callback(self, model, long_audio, strategy, word_timestamps):
+        calls = []
+        result = model.transcribe(
+            long_audio, sr=16000, mode="verbatim", language="en",
+            longform_strategy=strategy, word_timestamps=word_timestamps,
+            progress_callback=lambda s, t: calls.append((s, t)),
+        )
+        total = len(long_audio) / 16000
+        # one report per chunk: each but the last as it finishes, then the end
+        assert len(calls) == len(result.chunks)
+        assert [s for s, _ in calls[:-1]] == pytest.approx(
+            [30.0 + 26.0 * i for i in range(len(calls) - 1)]
+        )
+        assert all(t == pytest.approx(total) for _, t in calls[:-1])
+        assert calls[-1] == (result.duration, result.duration)
+
+    def test_progress_callback_cancels(self, model, long_audio):
+        class Cancelled(Exception):
+            pass
+
+        def cancel(seconds, total):
+            raise Cancelled
+
+        with pytest.raises(Cancelled):
+            model.transcribe(
+                long_audio, sr=16000, mode="verbatim", language="en",
+                progress_callback=cancel,
+            )
+
+    def test_progress_callback_short_audio(self, model, en_audio):
+        calls = []
+        result = model.transcribe(
+            en_audio, language="en",
+            progress_callback=lambda s, t: calls.append((s, t)),
+        )
+        assert calls == [(result.duration, result.duration)]
+
     @pytest.mark.parametrize("strategy", ["chunked_lcs", "token_lcs"])
     def test_lcs_word_timestamps(self, model, long_audio, strategy):
         """Issue #52: word_timestamps=True with the LCS-stitched strategies."""

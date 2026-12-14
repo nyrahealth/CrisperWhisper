@@ -15,7 +15,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from crisperwhisper.fallback import decode_with_coverage_fallback, word_count
-from crisperwhisper.longform.base import LongformConfig, make_chunks
+from crisperwhisper.longform.base import (
+    LongformConfig,
+    ProgressCallback,
+    make_chunks,
+    with_progress,
+)
 from crisperwhisper.longform.early_eot import (
     engine_supports_recovery,
     recover_early_eot,
@@ -97,6 +102,7 @@ def continuation_transcribe(
     hallucination_mitigation: bool = True,
     alignment_heads: list[tuple[int, int]] | None = None,
     suppress_tokens: list[int] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, list[ChunkResult]]:
     """Run continuation-context longform transcription.
 
@@ -117,6 +123,7 @@ def continuation_transcribe(
             hallucination_mitigation=hallucination_mitigation,
             alignment_heads=alignment_heads,
             suppress_tokens=suppress_tokens,
+            progress_callback=progress_callback,
         )
         return text, chunk_results
 
@@ -132,7 +139,7 @@ def continuation_transcribe(
     confirmed_words: list[str] = []
     chunk_results: list[ChunkResult] = []
 
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(with_progress(chunks, config, audio, progress_callback)):
         is_last = i == n_chunks - 1
         start_sec = i * config.stride
         end_sec = start_sec + len(chunk) / SAMPLE_RATE
@@ -201,6 +208,7 @@ def continuation_transcribe_with_word_timestamps(
     alignment_heads: list[tuple[int, int]] | None = None,
     suppress_tokens: list[int] | None = None,
     word_confidence: bool = False,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, list[ChunkResult], list[WordTimestamp]]:
     """Continuation longform that also returns per-word timestamps in the
     coordinate system of the original audio.
@@ -250,7 +258,7 @@ def continuation_transcribe_with_word_timestamps(
     global_word_timestamps: list[WordTimestamp] = []
     prev_end: float | None = None  # global end of the last confirmed timed word
 
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(with_progress(chunks, config, audio, progress_callback)):
         is_last = i == n_chunks - 1
         start_sec = i * config.stride
         chunk_dur = len(chunk) / SAMPLE_RATE

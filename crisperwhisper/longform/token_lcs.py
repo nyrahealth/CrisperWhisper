@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from crisperwhisper.longform.base import LongformConfig, make_chunks
+from crisperwhisper.longform.base import (
+    LongformConfig,
+    ProgressCallback,
+    make_chunks,
+    with_progress,
+)
 from crisperwhisper.prompt import strip_prompt_artifacts
 from crisperwhisper.result import ChunkResult, WordTimestamp
 from crisperwhisper.word_timing import (
@@ -87,6 +92,7 @@ def token_lcs_transcribe(
     mode: str = "verbatim",
     hotwords: list[str] | None = None,
     suppress_tokens: list[int] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, list[ChunkResult]]:
     """Run token-level LCS longform transcription.
 
@@ -108,7 +114,7 @@ def token_lcs_transcribe(
     token_seqs: list[list[int]] = []
     chunk_results: list[ChunkResult] = []
 
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(with_progress(chunks, config, audio, progress_callback)):
         start_sec = i * config.stride
         end_sec = start_sec + len(chunk) / SAMPLE_RATE
         features = engine.extract_features(chunk)
@@ -149,6 +155,7 @@ def token_lcs_transcribe_with_word_timestamps(
     hotwords: list[str] | None = None,
     alignment_heads: list[tuple[int, int]] | None = None,
     suppress_tokens: list[int] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[str, list[ChunkResult], list[WordTimestamp]]:
     """Token-level LCS longform that also returns per-word timestamps in the
     coordinate system of the original audio.
@@ -192,7 +199,7 @@ def token_lcs_transcribe_with_word_timestamps(
     tok2word: list[dict[int, int]] = []  # per chunk: orig token idx -> word idx
     chunk_results: list[ChunkResult] = []
 
-    for i, chunk in enumerate(chunks):
+    for i, chunk in enumerate(with_progress(chunks, config, audio, progress_callback)):
         start_sec = i * config.stride
         chunk_dur = len(chunk) / SAMPLE_RATE
         end_sec = start_sec + chunk_dur

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from crisperwhisper.longform.base import LongformConfig, make_chunks
+from crisperwhisper.longform.base import LongformConfig, make_chunks, with_progress
 from crisperwhisper.longform.chunked_lcs import _longest_common_subsequence
 from crisperwhisper.longform.continuation import _overlap_drop_index
 from crisperwhisper.longform.token_lcs import _find_longest_common_token_sequence
@@ -52,6 +52,44 @@ class TestMakeChunks:
         chunks = make_chunks(audio, config)
         # With stride=15 and 60s audio, we expect more chunks than stride=26
         assert len(chunks) >= 3
+
+
+class TestWithProgress:
+    """Each chunk is reported done when the next one is asked for."""
+
+    def _run(self, seconds, callback):
+        audio = np.zeros(seconds * SAMPLE_RATE)
+        config = LongformConfig(chunk_duration=30.0, stride=26.0)
+        chunks = make_chunks(audio, config)
+        return chunks, list(with_progress(chunks, config, audio, callback))
+
+    def test_reports_each_chunk_but_the_last(self):
+        calls = []
+        chunks, seen = self._run(60, lambda s, t: calls.append((s, t)))
+        assert len(seen) == len(chunks) == 3  # 0-30 s, 26-56 s, 52-60 s
+        assert all(a is b for a, b in zip(seen, chunks))
+        assert calls == [(30.0, 60.0), (56.0, 60.0)]
+
+    def test_single_chunk_is_not_reported(self):
+        calls = []
+        self._run(20, lambda s, t: calls.append((s, t)))
+        assert calls == []
+
+    def test_no_callback(self):
+        chunks, seen = self._run(60, None)
+        assert len(seen) == len(chunks)
+
+    def test_callback_exception_stops_iteration(self):
+        def cancel(seconds, total):
+            raise KeyboardInterrupt
+
+        audio = np.zeros(60 * SAMPLE_RATE)
+        config = LongformConfig()
+        done = []
+        with pytest.raises(KeyboardInterrupt):
+            for chunk in with_progress(make_chunks(audio, config), config, audio, cancel):
+                done.append(chunk)
+        assert len(done) == 1
 
 
 class TestOverlapDrop:
