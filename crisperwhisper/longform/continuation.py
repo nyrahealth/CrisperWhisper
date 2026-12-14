@@ -20,6 +20,7 @@ from crisperwhisper.longform.early_eot import (
     engine_supports_recovery,
     recover_early_eot,
 )
+from crisperwhisper.longform.skip_repair import confirm_index, lift, repair_skips
 from crisperwhisper.prompt import strip_prompt_artifacts
 from crisperwhisper.result import ChunkResult, WordTimestamp
 from crisperwhisper.word_timing import monotonize_words
@@ -31,6 +32,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16_000
+
+
+def _context_text(confirmed: list[str], n_words: int) -> str | None:
+    """The last ``n_words`` confirmed words as context (None when there are none).
+
+    ``n_words <= 0`` means no context: ``confirmed[-0:]`` would be the whole
+    transcript, which overflows the decoder's position limit.
+    """
+    if n_words <= 0 or not confirmed:
+        return None
+    return " ".join(confirmed[-n_words:]) or None
 
 
 def _overlap_drop_index(
@@ -125,11 +137,7 @@ def continuation_transcribe(
         start_sec = i * config.stride
         end_sec = start_sec + len(chunk) / SAMPLE_RATE
 
-        if i == 0:
-            context_text = None
-        else:
-            ctx_words = confirmed_words[-config.context_words:] if confirmed_words else []
-            context_text = " ".join(ctx_words) if ctx_words else None
+        context_text = None if i == 0 else _context_text(confirmed_words, config.context_words)
 
         if mode == "verbatim":
             prompt_tokens = prompt_builder.verbatim(hotwords=hotwords, context=context_text)
@@ -240,6 +248,7 @@ def continuation_transcribe_with_word_timestamps(
     confirmed_words: list[str] = []
     chunk_results: list[ChunkResult] = []
     global_word_timestamps: list[WordTimestamp] = []
+    prev_end: float | None = None  # global end of the last confirmed timed word
 
     for i, chunk in enumerate(chunks):
         is_last = i == n_chunks - 1
@@ -247,11 +256,7 @@ def continuation_transcribe_with_word_timestamps(
         chunk_dur = len(chunk) / SAMPLE_RATE
         end_sec = start_sec + chunk_dur
 
-        if i == 0:
-            context_text = None
-        else:
-            ctx_words = confirmed_words[-config.context_words:] if confirmed_words else []
-            context_text = " ".join(ctx_words) if ctx_words else None
+        context_text = None if i == 0 else _context_text(confirmed_words, config.context_words)
 
         if mode == "verbatim":
             prompt_tokens = prompt_builder.verbatim(hotwords=hotwords, context=context_text)
@@ -329,7 +334,28 @@ def continuation_transcribe_with_word_timestamps(
                     token_logprobs=logprobs,
                 )
 
-        words = [wt.word for wt in word_ts_local]
+        # Re-decode verbatim speech the decode jumped over (a repeated take);
+        # see :mod:`crisperwhisper.longform.skip_repair`.  Global time from here.
+        items = lift(word_ts_local, start_sec)
+        covered_end = end_sec
+        if mode == "verbatim" and config.skip_repair.enabled:
+            items, covered_end = repair_skips(
+                items,
+                confirmed=confirmed_words,
+                prev_end=prev_end if i > 0 else None,
+                chunk_start=start_sec,
+                chunk_dur=chunk_dur,
+                mel=mel,
+                config=config.skip_repair,
+                decode_window=lambda win_start, ctx: _decode_window(
+                    engine, prompt_builder, audio, win_start,
+                    prompt_builder.verbatim(hotwords=hotwords, context=ctx), config,
+                    hallucination_mitigation=hallucination_mitigation,
+                    suppress_tokens=suppress_tokens,
+                    word_confidence=word_confidence,
+                ),
+            )
+        words = [it.word for it in items]
 
         if not words:
             logger.warning("Chunk %d/%d produced empty output.", i + 1, n_chunks)
@@ -341,28 +367,38 @@ def continuation_transcribe_with_word_timestamps(
             continue
 
         # Overlap-aware boundary: drop trailing words only when the next window
-        # re-covers them (see :func:`_overlap_drop_index`).
-        keep = _overlap_drop_index(
-            word_ts_local,
-            stride_sec=config.stride,
+        # re-covers them (see :func:`_overlap_drop_index`); after a repair that
+        # decoded past this chunk, drop everything the next window re-covers.
+        keep = confirm_index(
+            items,
+            next_start=(i + 1) * config.stride,
             drop_words=config.drop_words,
-            timestamp_aware_drop=config.timestamp_aware_drop,
+            covered_end=covered_end,
+            chunk_end=end_sec,
             is_last=is_last,
+            overlap_drop=lambda local: _overlap_drop_index(
+                local,
+                stride_sec=config.stride,
+                drop_words=config.drop_words,
+                timestamp_aware_drop=config.timestamp_aware_drop,
+                is_last=is_last,
+            ),
         )
-        safe_words = words[:keep]
-        safe_word_ts = word_ts_local[:keep]
+        safe = items[:keep]
+        safe_words = [it.word for it in safe]
 
         confirmed_words.extend(safe_words)
+        for it in safe:
+            if it.end is not None:
+                prev_end = it.end
 
-        # Lift chunk-local timings into global audio time (skip placeholders
-        # for words the Viterbi could not place -- they have no timestamp).
-        for wt in safe_word_ts:
-            if wt.start is None or wt.end is None:
+        # Global timings (skip placeholders for words the Viterbi could not
+        # place -- they have no timestamp).
+        for it in safe:
+            if it.start is None or it.end is None:
                 continue
             global_word_timestamps.append(replace(
-                wt,
-                start=round(float(wt.start) + start_sec, 3),
-                end=round(float(wt.end) + start_sec, 3),
+                it.local, start=round(it.start, 3), end=round(it.end, 3),
             ))
 
         chunk_results.append(ChunkResult(
@@ -377,7 +413,7 @@ def continuation_transcribe_with_word_timestamps(
         logger.info(
             "Chunk %d/%d: %d words (%d confirmed, %d timed)",
             i + 1, n_chunks, len(words), len(safe_words),
-            sum(1 for wt in safe_word_ts if wt.start is not None),
+            sum(1 for it in safe if it.start is not None),
         )
 
     # Monotonize at chunk seams: each word's start can't precede the
@@ -387,6 +423,88 @@ def continuation_transcribe_with_word_timestamps(
     monotonize_words(global_word_timestamps)
 
     return " ".join(confirmed_words), chunk_results, global_word_timestamps
+
+
+def _decode_window(
+    engine: EngineProtocol,
+    prompt_builder: PromptBuilder,
+    audio: np.ndarray,
+    start_s: float,
+    prompt_tokens: list[int],
+    config: LongformConfig,
+    *,
+    hallucination_mitigation: bool,
+    suppress_tokens: list[int] | None,
+    word_confidence: bool,
+) -> tuple[list[WordTimestamp], float]:
+    """Decode one ``chunk_duration`` window starting at ``start_s`` (a skip repair).
+
+    Same per-chunk pipeline as the regular decode (hallucination repair,
+    temperature fallback, early-EOT recovery, word timing). Returns the
+    window-local word timings and the window's end in global seconds.
+    """
+    from crisperwhisper.confidence import (
+        decode_with_attention,
+        logprobs_for_final_ids,
+        teacher_forced_logprobs,
+    )
+    from crisperwhisper.word_timing import extract_word_timings
+
+    lo = int(round(start_s * SAMPLE_RATE))
+    hi = min(lo + int(config.chunk_duration * SAMPLE_RATE), len(audio))
+    window = audio[lo:hi]
+    window_dur = len(window) / SAMPLE_RATE
+    is_last = hi >= len(audio)
+
+    features, mel = engine.extract_features_with_mel(window)
+    gen_ids, attention, logprobs = decode_with_attention(
+        engine, features, prompt_tokens,
+        max_length=config.max_new_tokens,
+        hallucination_mitigation=hallucination_mitigation,
+        suppress_tokens=suppress_tokens,
+        want_logprobs=word_confidence,
+    )
+    decoded_ids = gen_ids
+    gen_ids, attention = decode_with_coverage_fallback(
+        engine, features, mel, prompt_tokens, gen_ids, attention,
+        max_length=config.max_new_tokens, want_attention=True,
+        enabled=config.temperature_fallback,
+        suppress_tokens=suppress_tokens,
+    )
+    logprobs = logprobs_for_final_ids(
+        engine, features, prompt_tokens, gen_ids, decoded_ids, logprobs,
+    )
+    word_ts = extract_word_timings(
+        engine, gen_ids, attention, mel,
+        audio_duration_s=window_dur,
+        keep_unplaceable=True,
+        language=prompt_builder.language,
+        token_logprobs=logprobs,
+    )
+    if config.early_eot.enabled and engine_supports_recovery(engine):
+        recovered = recover_early_eot(
+            engine, features, mel, prompt_tokens, gen_ids,
+            word_ts=word_ts, is_last=is_last,
+            max_length=config.max_new_tokens, suppress_tokens=suppress_tokens,
+            config=config.early_eot,
+        )
+        if len(recovered) != len(gen_ids):
+            gen_ids = recovered
+            attention = engine.cross_attention_for_tokens(
+                features, prompt_tokens, gen_ids,
+            )
+            if logprobs is not None:
+                logprobs = teacher_forced_logprobs(
+                    engine, features, prompt_tokens, gen_ids,
+                )
+            word_ts = extract_word_timings(
+                engine, gen_ids, attention, mel,
+                audio_duration_s=window_dur,
+                keep_unplaceable=True,
+                language=prompt_builder.language,
+                token_logprobs=logprobs,
+            )
+    return word_ts, start_s + window_dur
 
 
 def _decode_chunk_multi(
@@ -490,6 +608,8 @@ def continuation_transcribe_dual(
     confirmed: list[list[str]] = [[] for _ in modes]
     chunk_results: list[list[ChunkResult]] = [[] for _ in modes]
     global_ts: list[list[WordTimestamp]] = [[] for _ in modes]
+    # global end of each mode's last confirmed timed word (skip repair)
+    prev_end: list[float | None] = [None for _ in modes]
 
     for i, chunk in enumerate(chunks):
         is_last = i == n_chunks - 1
@@ -500,13 +620,7 @@ def continuation_transcribe_dual(
         prompts: list[list[int]] = []
         contexts: list[str | None] = []
         for j, mode in enumerate(modes):
-            if i == 0:
-                ctx = None
-            else:
-                ctx_words = (
-                    confirmed[j][-config.context_words:] if confirmed[j] else []
-                )
-                ctx = " ".join(ctx_words) if ctx_words else None
+            ctx = None if i == 0 else _context_text(confirmed[j], config.context_words)
             contexts.append(ctx)
             if mode == "verbatim":
                 prompts.append(
@@ -553,6 +667,7 @@ def continuation_transcribe_dual(
             # segmentation is the canonical (1-to-1) word source; otherwise
             # fall back to the plain decoded text.
             word_ts_local: list[WordTimestamp] = []
+            covered_end = end_sec
             if capture_attn:
                 word_ts_local = extract_word_timings(
                     engine, gen_ids, attention, mel,
@@ -588,7 +703,28 @@ def continuation_transcribe_dual(
                             language=prompt_builder.language,
                             token_logprobs=logprobs,
                         )
-                words = [wt.word for wt in word_ts_local]
+                # Re-decode verbatim speech this row jumped over (a repeated
+                # take); see :mod:`crisperwhisper.longform.skip_repair`.
+                items = lift(word_ts_local, start_sec)
+                if mode == "verbatim" and config.skip_repair.enabled:
+                    items, covered_end = repair_skips(
+                        items,
+                        confirmed=confirmed[j],
+                        prev_end=prev_end[j] if i > 0 else None,
+                        chunk_start=start_sec,
+                        chunk_dur=chunk_dur,
+                        mel=mel,
+                        config=config.skip_repair,
+                        decode_window=lambda win_start, ctx: _decode_window(
+                            engine, prompt_builder, audio, win_start,
+                            prompt_builder.verbatim(hotwords=hotwords, context=ctx),
+                            config,
+                            hallucination_mitigation=hallucination_mitigation,
+                            suppress_tokens=suppress_tokens,
+                            word_confidence=word_confidence,
+                        ),
+                    )
+                words = [it.word for it in items]
             else:
                 raw = strip_prompt_artifacts(
                     engine.decode_tokens(gen_ids, skip_special=True)
@@ -608,35 +744,47 @@ def continuation_transcribe_dual(
                 continue
 
             # Overlap-aware boundary per mode (independent -- fixed stride means
-            # no shared-seek coupling between modes).
+            # no shared-seek coupling between modes).  After a skip repair that
+            # decoded past this chunk, drop everything the next window re-covers.
             if capture_attn:
-                keep = _overlap_drop_index(
-                    word_ts_local,
-                    stride_sec=config.stride,
+                keep = confirm_index(
+                    items,
+                    next_start=(i + 1) * config.stride,
                     drop_words=config.drop_words,
-                    timestamp_aware_drop=config.timestamp_aware_drop,
+                    covered_end=covered_end,
+                    chunk_end=end_sec,
                     is_last=is_last,
+                    overlap_drop=lambda local: _overlap_drop_index(
+                        local,
+                        stride_sec=config.stride,
+                        drop_words=config.drop_words,
+                        timestamp_aware_drop=config.timestamp_aware_drop,
+                        is_last=is_last,
+                    ),
                 )
+                safe = items[:keep]
+                safe_words = [it.word for it in safe]
+                for it in safe:
+                    if it.end is not None:
+                        prev_end[j] = it.end
             else:
                 keep = (
                     len(words) if is_last
                     else max(len(words) - config.drop_words, 0)
                 )
-            safe_words = words[:keep]
-            safe_word_ts = word_ts_local[:keep]
+                safe = []
+                safe_words = words[:keep]
 
             confirmed[j].extend(safe_words)
 
             # Surface timestamps only when the caller asked for them; skip
             # placeholders for words the Viterbi could not place.
             if word_timestamps:
-                for wt in safe_word_ts:
-                    if wt.start is None or wt.end is None:
+                for it in safe:
+                    if it.start is None or it.end is None:
                         continue
                     global_ts[j].append(replace(
-                        wt,
-                        start=round(float(wt.start) + start_sec, 3),
-                        end=round(float(wt.end) + start_sec, 3),
+                        it.local, start=round(it.start, 3), end=round(it.end, 3),
                     ))
 
             chunk_results[j].append(ChunkResult(

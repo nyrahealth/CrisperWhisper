@@ -463,6 +463,7 @@ class CrisperWhisperModel:
         temperature_fallback: bool,
         max_new_tokens: int,
         early_eot_recovery: bool = True,
+        skip_repair: bool = True,
     ):
         """Validate the longform window parameters and build a LongformConfig.
 
@@ -470,6 +471,7 @@ class CrisperWhisperModel:
         :meth:`transcribe_dual`.
         """
         from crisperwhisper.longform.base import EarlyEotConfig, LongformConfig
+        from crisperwhisper.longform.skip_repair import SkipRepairConfig
 
         if not 0 < chunk_duration <= 30.0:
             raise ValueError(
@@ -490,6 +492,7 @@ class CrisperWhisperModel:
             temperature_fallback=temperature_fallback,
             max_new_tokens=max_new_tokens,
             early_eot=EarlyEotConfig(enabled=bool(early_eot_recovery)),
+            skip_repair=SkipRepairConfig(enabled=bool(skip_repair)),
         )
 
     def _warn_if_hotwords_unsupported(self, hotwords: list[str] | None) -> None:
@@ -533,6 +536,7 @@ class CrisperWhisperModel:
         speculative_mode: str = "strict",
         hallucination_mitigation: bool = True,
         early_eot_recovery: bool = True,
+        skip_repair: bool = True,
         word_timestamps: bool = False,
         alignment_heads: list[tuple[int, int]] | None = None,
         suppress_tokens: list[int] | None = None,
@@ -598,6 +602,15 @@ class CrisperWhisperModel:
             trailing silence/noise (see
             :class:`~crisperwhisper.longform.base.EarlyEotConfig`).  No-op on
             short audio, and on backends without the required decode primitives.
+        skip_repair
+            Re-decode verbatim speech the decode jumped over (v2 continuation
+            longform with ``timestamp_aware_drop``, verbatim mode only).  When a
+            speaker repeats a take, the decode can treat the repeat as already
+            transcribed -- at a chunk boundary (the context matches the later
+            copy) or inside a chunk.  A >= 1.5 s jump between two words with
+            speech in it is re-decoded from where the earlier word ended and
+            kept only if the re-decode starts inside the gap (see
+            :mod:`crisperwhisper.longform.skip_repair`).  Default on.
         word_timestamps
             If ``True`` (v2 only), capture cross-attention during decoding
             and run a Viterbi alignment to populate
@@ -703,6 +716,7 @@ class CrisperWhisperModel:
             speculative_mode=speculative_mode,
             hallucination_mitigation=hallucination_mitigation,
             early_eot_recovery=early_eot_recovery,
+            skip_repair=skip_repair,
             word_timestamps=word_timestamps,
             alignment_heads=alignment_heads,
             suppress_tokens=suppress_tokens,
@@ -728,6 +742,7 @@ class CrisperWhisperModel:
         max_new_tokens: int = 256,
         hallucination_mitigation: bool = True,
         early_eot_recovery: bool = True,
+        skip_repair: bool = True,
         word_timestamps: bool = False,
         alignment_heads: list[tuple[int, int]] | None = None,
         suppress_tokens: list[int] | None = None,
@@ -811,7 +826,9 @@ class CrisperWhisperModel:
         ``early_eot_recovery`` (default on) applies per row: a healthy row is
         dismissed by the cheap gap check, so the shared batched decode is
         unaffected; only a row that actually collapsed pays for a single-prompt
-        re-decode of its own recovery.
+        re-decode of its own recovery.  ``skip_repair`` (default on) applies to
+        the verbatim row only and likewise costs nothing on a chunk without a
+        skipped stretch.
         """
         validate_timing_method(timing_method)
         self._warn_if_hotwords_unsupported(hotwords)
@@ -848,6 +865,7 @@ class CrisperWhisperModel:
             temperature_fallback=temperature_fallback,
             max_new_tokens=max_new_tokens,
             early_eot_recovery=early_eot_recovery,
+            skip_repair=skip_repair,
         )
 
         t0 = time.perf_counter()
@@ -1059,6 +1077,7 @@ class CrisperWhisperModel:
         speculative_mode: str,
         hallucination_mitigation: bool,
         early_eot_recovery: bool = True,
+        skip_repair: bool = True,
         word_timestamps: bool = False,
         alignment_heads: list[tuple[int, int]] | None = None,
         suppress_tokens: list[int] | None = None,
@@ -1074,6 +1093,7 @@ class CrisperWhisperModel:
             temperature_fallback=temperature_fallback,
             max_new_tokens=max_new_tokens,
             early_eot_recovery=early_eot_recovery,
+            skip_repair=skip_repair,
         )
         from crisperwhisper.longform.chunked_lcs import chunked_lcs_transcribe
         from crisperwhisper.longform.continuation import (
