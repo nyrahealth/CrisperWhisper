@@ -30,22 +30,22 @@ relies only on ``transcribe(..., word_timestamps=True)``.
 from __future__ import annotations
 
 import difflib
-import re
+import unicodedata
 from typing import Callable, List, Optional, Tuple
 
 from crisperwhisper.result import WordTimestamp
 from crisperwhisper.word_timing import monotonize_words
 
-_PUNCT_RE = re.compile(r"[^a-z0-9]+")
-
 
 def default_normalize(word: str) -> str:
-    """Lower-case and strip to alphanumerics for word matching.
+    """Lower-case and keep letters, marks and numbers for word matching.
 
     e.g. ``"Warranty?"`` -> ``"warranty"``, ``"[UM]"`` -> ``"um"``,
-    ``"that's"`` -> ``"thats"``.
+    ``"that's"`` -> ``"thats"``, ``"Пошёл,"`` -> ``"пошёл"``.
     """
-    return _PUNCT_RE.sub("", word.lower())
+    return "".join(
+        c for c in word.lower() if unicodedata.category(c)[0] in "LMN"
+    )
 
 
 def align_to_hypothesis(
