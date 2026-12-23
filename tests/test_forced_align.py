@@ -30,6 +30,8 @@ def test_default_normalize():
     assert default_normalize("[UM]") == "um"
     assert default_normalize("that's") == "thats"
     assert default_normalize("...") == ""
+    assert default_normalize("Пошёл,") == "пошёл"
+    assert default_normalize("हिन्दी।") == "हिन्दी"
 
 
 # ---------------------------------------------------------------------------
@@ -49,6 +51,15 @@ def test_casing_and_punctuation_still_match():
     out = align_to_hypothesis("the Warranty?", hyp, audio_duration=3.0)
     assert out[1].word == "Warranty?"  # surface form kept
     assert out[1].start == 1.2 and out[1].end == 1.9  # matched anchor time
+
+
+def test_non_latin_words_match_by_content():
+    hyp = [
+        _wt("эм", 0.5, 0.8), _wt("я", 1.0, 1.2),
+        _wt("пошёл", 1.3, 1.8), _wt("домой", 2.0, 2.6),
+    ]
+    out = align_to_hypothesis("я пошёл домой", hyp, audio_duration=3.0)
+    assert [(w.start, w.end) for w in out] == [(1.0, 1.2), (1.3, 1.8), (2.0, 2.6)]
 
 
 # ---------------------------------------------------------------------------
